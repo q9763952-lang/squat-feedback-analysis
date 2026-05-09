@@ -1,0 +1,1233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>深蹲实时动作反馈与智能评分系统</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f5f7fb;
+      --panel: #ffffff;
+      --ink: #182235;
+      --muted: #657287;
+      --line: #dce3ed;
+      --accent: #0f8b8d;
+      --accent-strong: #09696b;
+      --good: #1f9d55;
+      --warn: #d97706;
+      --bad: #dc2626;
+      --shadow: 0 10px 30px rgba(26, 38, 62, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    button {
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 14px;
+      color: #fff;
+      background: var(--accent);
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+      white-space: nowrap;
+    }
+
+    button:hover {
+      background: var(--accent-strong);
+      transform: translateY(-1px);
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.45;
+      transform: none;
+    }
+
+    button.secondary {
+      color: var(--ink);
+      background: #e7edf4;
+    }
+
+    button.secondary:hover {
+      background: #d7e0ea;
+    }
+
+    button.danger {
+      background: #b91c1c;
+    }
+
+    .file-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+      padding: 10px 14px;
+      color: var(--ink);
+      background: #e7edf4;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.15s ease, background 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .file-button:hover {
+      background: #d7e0ea;
+      transform: translateY(-1px);
+    }
+
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    header {
+      padding: 22px clamp(16px, 4vw, 40px) 16px;
+      border-bottom: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.82);
+      backdrop-filter: blur(12px);
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(22px, 3vw, 34px);
+      letter-spacing: 0;
+      line-height: 1.15;
+    }
+
+    .subtitle {
+      margin: 8px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.65fr);
+      gap: 18px;
+      padding: 18px clamp(16px, 4vw, 40px) 36px;
+    }
+
+    .stage {
+      min-width: 0;
+    }
+
+    .video-shell {
+      position: relative;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #111827;
+      box-shadow: var(--shadow);
+      aspect-ratio: 16 / 9;
+    }
+
+    video,
+    canvas#outputCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    video {
+      transform: scaleX(-1);
+      opacity: 0;
+    }
+
+    .empty-state {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      color: #d8e2ef;
+      text-align: center;
+      background: linear-gradient(135deg, #14213d, #243b53);
+    }
+
+    .empty-state strong {
+      display: block;
+      margin-bottom: 8px;
+      color: #fff;
+      font-size: clamp(18px, 3vw, 28px);
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 14px 0 0;
+    }
+
+    .status-line {
+      min-height: 22px;
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .panel {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+
+    .side {
+      display: grid;
+      gap: 14px;
+      align-content: start;
+      min-width: 0;
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      padding: 12px;
+    }
+
+    .metric {
+      min-width: 0;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfdff;
+    }
+
+    .metric span {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .metric strong {
+      display: block;
+      margin-top: 4px;
+      font-size: clamp(22px, 4vw, 34px);
+      line-height: 1.05;
+      overflow-wrap: anywhere;
+    }
+
+    .feedback {
+      padding: 14px;
+    }
+
+    .feedback h2,
+    .chart-panel h2,
+    .records h2 {
+      margin: 0 0 10px;
+      font-size: 17px;
+    }
+
+    .feedback-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      min-height: 36px;
+      align-items: center;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      min-height: 28px;
+      padding: 5px 9px;
+      border-radius: 999px;
+      color: #7c2d12;
+      background: #ffedd5;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .tag.ok {
+      color: #14532d;
+      background: #dcfce7;
+    }
+
+    .chart-panel {
+      padding: 14px;
+      min-height: 230px;
+    }
+
+    .chart-box {
+      position: relative;
+      height: 210px;
+    }
+
+    .records {
+      grid-column: 1 / -1;
+      padding: 14px;
+      overflow: hidden;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    table {
+      width: 100%;
+      min-width: 980px;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th,
+    td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      color: #334155;
+      background: #f1f5f9;
+      font-weight: 800;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .hint {
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    @media (max-width: 1020px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .metrics {
+        grid-template-columns: 1fr;
+      }
+
+      .toolbar button,
+      .toolbar .file-button {
+        flex: 1 1 calc(50% - 10px);
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>深蹲实时动作反馈与智能评分系统</h1>
+    <p class="subtitle">基于浏览器摄像头与 MediaPipe Pose，评分沿用“仅对深蹲最低点评分”的规则。</p>
+  </header>
+
+  <main>
+    <section class="stage">
+      <div class="video-shell">
+        <video id="inputVideo" playsinline muted></video>
+        <canvas id="outputCanvas"></canvas>
+        <div class="empty-state" id="emptyState">
+          <div>
+            <strong>点击开始，授权摄像头</strong>
+            <span>建议侧身入镜，保持全身可见，浏览器优先使用 Chrome 或 Edge。</span>
+          </div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <button id="startBtn">开始识别</button>
+        <label class="file-button" for="videoUpload">上传视频</label>
+        <input class="visually-hidden" id="videoUpload" type="file" accept="video/mp4,video/quicktime,video/webm,video/*">
+        <button id="pauseBtn" class="secondary" disabled>暂停</button>
+        <button id="stopBtn" class="secondary" disabled>停止</button>
+        <button id="resetBtn" class="secondary">重置数据</button>
+        <button id="exportBtn" class="secondary" disabled>导出 CSV</button>
+        <button id="screenshotBtn" class="secondary" disabled>截图保存</button>
+      </div>
+      <div class="status-line" id="statusLine">等待启动。</div>
+    </section>
+
+    <aside class="side">
+      <section class="panel metrics" aria-label="实时指标">
+        <div class="metric"><span>深蹲次数</span><strong id="countValue">0</strong></div>
+        <div class="metric"><span>当前阶段</span><strong id="stageValue">UP</strong></div>
+        <div class="metric"><span>最近评分</span><strong id="lastScoreValue">--</strong></div>
+        <div class="metric"><span>平均评分</span><strong id="avgScoreValue">--</strong></div>
+        <div class="metric"><span>膝关节角</span><strong id="kneeValue">--</strong></div>
+        <div class="metric"><span>髋关节角</span><strong id="hipValue">--</strong></div>
+        <div class="metric"><span>背部倾斜</span><strong id="backValue">--</strong></div>
+        <div class="metric"><span>最高评分</span><strong id="bestScoreValue">--</strong></div>
+      </section>
+
+      <section class="panel feedback">
+        <h2>实时反馈</h2>
+        <div class="feedback-list" id="feedbackList">
+          <span class="tag ok">等待动作数据</span>
+        </div>
+      </section>
+    </aside>
+
+    <section class="panel chart-panel">
+      <h2>关节角度实时曲线</h2>
+      <div class="chart-box"><canvas id="angleChart"></canvas></div>
+    </section>
+
+    <section class="panel chart-panel">
+      <h2>每次深蹲评分</h2>
+      <div class="chart-box"><canvas id="scoreChart"></canvas></div>
+    </section>
+
+    <section class="panel records">
+      <h2>最低点评分记录</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>次数</th>
+              <th>总分</th>
+              <th>膝角</th>
+              <th>髋角</th>
+              <th>背倾</th>
+              <th>膝评分</th>
+              <th>髋评分</th>
+              <th>背评分</th>
+              <th>稳定</th>
+              <th>节奏</th>
+              <th>下蹲</th>
+              <th>起身</th>
+              <th>错误提示</th>
+              <th>时间</th>
+            </tr>
+          </thead>
+          <tbody id="recordBody">
+            <tr><td colspan="14">暂无记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">评分会在一次完整深蹲结束，也就是从下蹲回到站立后写入。</p>
+    </section>
+  </main>
+
+  <script>
+    const video = document.getElementById("inputVideo");
+    const canvas = document.getElementById("outputCanvas");
+    const ctx = canvas.getContext("2d");
+    const emptyState = document.getElementById("emptyState");
+    const statusLine = document.getElementById("statusLine");
+
+    const startBtn = document.getElementById("startBtn");
+    const pauseBtn = document.getElementById("pauseBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const exportBtn = document.getElementById("exportBtn");
+    const screenshotBtn = document.getElementById("screenshotBtn");
+    const videoUpload = document.getElementById("videoUpload");
+
+    const countValue = document.getElementById("countValue");
+    const stageValue = document.getElementById("stageValue");
+    const lastScoreValue = document.getElementById("lastScoreValue");
+    const avgScoreValue = document.getElementById("avgScoreValue");
+    const kneeValue = document.getElementById("kneeValue");
+    const hipValue = document.getElementById("hipValue");
+    const backValue = document.getElementById("backValue");
+    const bestScoreValue = document.getElementById("bestScoreValue");
+    const feedbackList = document.getElementById("feedbackList");
+    const recordBody = document.getElementById("recordBody");
+
+    const standards = {
+      kneeAngle: { optimal: [80, 100], acceptable: [70, 120] },
+      hipAngle: { optimal: [60, 100], acceptable: [50, 110] },
+      backTilt: { optimal: [10, 25], acceptable: [5, 35] },
+      kneeOverToe: 0.05
+    };
+
+    let pose = null;
+    let camera = null;
+    let activeSource = "none";
+    let uploadedVideoUrl = null;
+    let videoFrameRequest = null;
+    let started = false;
+    let paused = false;
+    let counter = 0;
+    let stage = "up";
+    let currentDisplayScore = 0;
+    let startTime = performance.now();
+    let currentSquatData = createSquatData();
+    let squatRecords = [];
+    let latestAngles = { knee: null, hip: null, back: null };
+
+    const angleChart = new Chart(document.getElementById("angleChart"), {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [
+          { label: "膝关节角", data: [], borderColor: "#2563eb", backgroundColor: "rgba(37,99,235,0.08)", borderWidth: 2, pointRadius: 0 },
+          { label: "髋关节角", data: [], borderColor: "#16a34a", backgroundColor: "rgba(22,163,74,0.08)", borderWidth: 2, pointRadius: 0 },
+          { label: "背部倾斜", data: [], borderColor: "#dc2626", backgroundColor: "rgba(220,38,38,0.08)", borderWidth: 2, pointRadius: 0 }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          y: { min: 0, max: 180, title: { display: true, text: "角度" } },
+          x: { ticks: { maxTicksLimit: 8 } }
+        }
+      }
+    });
+
+    const scoreChart = new Chart(document.getElementById("scoreChart"), {
+      type: "bar",
+      data: {
+        labels: [],
+        datasets: [
+          { type: "bar", label: "评分", data: [], backgroundColor: [], borderColor: "#334155", borderWidth: 1 },
+          { type: "line", label: "趋势", data: [], borderColor: "#0f8b8d", borderWidth: 2, pointRadius: 4, tension: 0.25 }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          y: { min: 0, max: 105, title: { display: true, text: "分数" } }
+        }
+      }
+    });
+
+    function createSquatData() {
+      return {
+        minKneeAngle: 180,
+        minHipAngle: 180,
+        maxBackTilt: 0,
+        downStartTime: null,
+        downDuration: 0,
+        upDuration: 0,
+        upStartTime: null,
+        kneeOverToeCount: 0,
+        errors: [],
+        lowestPointData: null
+      };
+    }
+
+    function calculateAngle(a, b, c) {
+      const radians = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(a.y - b.y, a.x - b.x);
+      let angle = Math.abs(radians * 180 / Math.PI);
+      if (angle > 180) angle = 360 - angle;
+      return angle;
+    }
+
+    function calculateBackTiltAngle(shoulder, hip) {
+      const dx = hip.x - shoulder.x;
+      const dy = hip.y - shoulder.y;
+      return Math.abs(Math.atan2(dx, dy) * 180 / Math.PI);
+    }
+
+    function detectErrors(landmarks, kneeAngle, hipAngle, backTilt) {
+      const errors = [];
+      const leftKnee = landmarks[25];
+      const rightKnee = landmarks[26];
+      const leftAnkle = landmarks[27];
+      const rightAnkle = landmarks[28];
+      const leftHip = landmarks[23];
+      const rightHip = landmarks[24];
+      let kneeOverToe = false;
+
+      if (leftKnee.x > leftAnkle.x + standards.kneeOverToe) {
+        errors.push("左膝超脚尖");
+        kneeOverToe = true;
+      }
+      if (rightKnee.x > rightAnkle.x + standards.kneeOverToe) {
+        errors.push("右膝超脚尖");
+        kneeOverToe = true;
+      }
+
+      if (kneeAngle > standards.kneeAngle.acceptable[1]) errors.push("深度不足");
+      else if (kneeAngle < standards.kneeAngle.acceptable[0]) errors.push("过深");
+
+      if (hipAngle > standards.hipAngle.acceptable[1]) errors.push("髋部未充分屈曲");
+      else if (hipAngle < standards.hipAngle.acceptable[0]) errors.push("髋部过度屈曲");
+
+      if (backTilt > standards.backTilt.acceptable[1]) errors.push("背部过度前倾");
+      else if (backTilt < standards.backTilt.acceptable[0]) errors.push("背部过于直立");
+
+      const kneeDistance = Math.abs(leftKnee.x - rightKnee.x);
+      const hipDistance = Math.abs(leftHip.x - rightHip.x);
+      if (kneeDistance < hipDistance * 0.7) errors.push("膝盖内扣");
+
+      return { errors, kneeOverToe };
+    }
+
+    function scoreRange(value, optimal, acceptable, fullScore, baseScore) {
+      if (value >= optimal[0] && value <= optimal[1]) return fullScore;
+      if (value >= acceptable[0] && value <= acceptable[1]) {
+        const ratio = value < optimal[0]
+          ? (value - acceptable[0]) / (optimal[0] - acceptable[0])
+          : (acceptable[1] - value) / (acceptable[1] - optimal[1]);
+        return baseScore + (fullScore - baseScore) * ratio;
+      }
+      return Math.round(fullScore * 0.33);
+    }
+
+    function calculateScore(kneeAngle, hipAngle, backTilt, downDuration, upDuration, kneeOverToeCount) {
+      const kneeScore = scoreRange(kneeAngle, standards.kneeAngle.optimal, standards.kneeAngle.acceptable, 30, 20);
+      const hipScore = scoreRange(hipAngle, standards.hipAngle.optimal, standards.hipAngle.acceptable, 30, 20);
+      const backScore = scoreRange(backTilt, standards.backTilt.optimal, standards.backTilt.acceptable, 20, 14);
+      const stabilityScore = kneeOverToeCount === 0 ? 10 : kneeOverToeCount <= 2 ? 7 : 3;
+
+      let rhythmScore = 10;
+      if (downDuration > 0 && upDuration > 0) {
+        const ratio = Math.min(downDuration, upDuration) / Math.max(downDuration, upDuration);
+        if (ratio >= 0.8) rhythmScore = 10;
+        else if (ratio >= 0.6) rhythmScore = 7;
+        else if (ratio >= 0.4) rhythmScore = 4;
+        else rhythmScore = 2;
+      }
+
+      const score = Math.min(100, Math.max(0, kneeScore + hipScore + backScore + stabilityScore + rhythmScore));
+      return {
+        score,
+        details: {
+          knee: kneeScore,
+          hip: hipScore,
+          back: backScore,
+          stability: stabilityScore,
+          rhythm: rhythmScore
+        }
+      };
+    }
+
+    function round1(value) {
+      return Math.round(value * 10) / 10;
+    }
+
+    function round2(value) {
+      return Math.round(value * 100) / 100;
+    }
+
+    function drawText(text, x, y, size = 18, color = "#ffffff", weight = "700") {
+      ctx.font = `${weight} ${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+    }
+
+    function wrapText(text, maxWidth, size, weight = "700") {
+      ctx.font = `${weight} ${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      const words = String(text).split(/\s+/).filter(Boolean);
+      const lines = [];
+      let current = "";
+
+      words.forEach((word) => {
+        const test = current ? `${current} ${word}` : word;
+        if (ctx.measureText(test).width <= maxWidth) {
+          current = test;
+          return;
+        }
+
+        if (current) lines.push(current);
+        if (ctx.measureText(word).width <= maxWidth) {
+          current = word;
+          return;
+        }
+
+        let chunk = "";
+        [...word].forEach((char) => {
+          const testChunk = chunk + char;
+          if (ctx.measureText(testChunk).width > maxWidth && chunk) {
+            lines.push(chunk);
+            chunk = char;
+          } else {
+            chunk = testChunk;
+          }
+        });
+        current = chunk;
+      });
+
+      if (current) lines.push(current);
+      return lines.length ? lines : [""];
+    }
+
+    function drawOverlay(kneeAngle, hipAngle, backTilt, errors) {
+      const margin = 16;
+      const paddingX = 18;
+      const paddingY = 18;
+      const boxWidth = Math.min(380, Math.max(260, canvas.width - margin * 2));
+      const textWidth = boxWidth - paddingX * 2;
+      const compact = boxWidth < 330;
+      const lineGap = compact ? 24 : 28;
+      const rows = [
+        { text: `Count: ${counter}`, size: compact ? 23 : 28, color: "#86efac", weight: "800", gap: compact ? 30 : 36 },
+        { text: `Stage: ${stage.toUpperCase()}`, size: compact ? 17 : 21, color: stage === "down" ? "#86efac" : "#d1d5db", gap: compact ? 28 : 34 },
+        { text: `Last Score: ${currentDisplayScore ? round1(currentDisplayScore) + "/100" : "--"}`, size: compact ? 19 : 23, color: scoreColor(currentDisplayScore), gap: compact ? 31 : 38 },
+        { text: `Avg Score: ${averageScore() ? round1(averageScore()) : "--"}`, size: compact ? 16 : 19, color: "#fde68a", gap: compact ? 28 : 34 },
+        { text: "--- Current Angles ---", size: compact ? 13 : 15, color: "#cbd5e1", weight: "600", gap: compact ? 26 : 32 },
+        { text: `Knee: ${Math.round(kneeAngle)} deg`, size: compact ? 15 : 18, color: inRange(kneeAngle, standards.kneeAngle.optimal) ? "#86efac" : "#ffffff", gap: lineGap },
+        { text: `Hip: ${Math.round(hipAngle)} deg`, size: compact ? 15 : 18, color: inRange(hipAngle, standards.hipAngle.optimal) ? "#86efac" : "#ffffff", gap: lineGap },
+        { text: `Back: ${Math.round(backTilt)} deg`, size: compact ? 15 : 18, color: inRange(backTilt, standards.backTilt.optimal) ? "#86efac" : "#ffffff", gap: lineGap }
+      ];
+
+      if (errors.length) {
+        wrapText(errors.slice(0, 4).join(" / "), textWidth, compact ? 13 : 15).forEach((line) => {
+          rows.push({ text: line, size: compact ? 13 : 15, color: "#fed7aa", gap: compact ? 22 : 26 });
+        });
+      }
+
+      const boxHeight = Math.min(
+        canvas.height - margin * 2,
+        paddingY * 2 + rows.reduce((sum, row) => sum + row.gap, 0) - 8
+      );
+
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+      ctx.strokeStyle = "rgba(255,255,255,0.75)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(margin, margin, boxWidth, boxHeight, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      let y = margin + paddingY + rows[0].size;
+      rows.forEach((row) => {
+        if (y < margin + boxHeight - 6) {
+          drawText(row.text, margin + paddingX, y, row.size, row.color, row.weight || "700");
+        }
+        y += row.gap;
+      });
+      ctx.restore();
+    }
+
+    function scoreColor(score) {
+      if (!score) return "#cbd5e1";
+      if (score >= 90) return "#86efac";
+      if (score >= 80) return "#fde68a";
+      if (score >= 70) return "#fdba74";
+      return "#fca5a5";
+    }
+
+    function inRange(value, range) {
+      return value >= range[0] && value <= range[1];
+    }
+
+    function processPoseResults(results) {
+      if (paused) return;
+      resizeCanvas();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+
+      if (!results.poseLandmarks) {
+        setFeedback(["未检测到完整人体，请后退一步并保持全身入镜"], false);
+        return;
+      }
+
+      const landmarks = results.poseLandmarks;
+      drawConnectors(ctx, landmarks, POSE_CONNECTIONS, { color: "#38bdf8", lineWidth: 3 });
+      drawLandmarks(ctx, landmarks, { color: "#f97316", lineWidth: 1, radius: 3 });
+
+      const leftHip = landmarks[23];
+      const leftKnee = landmarks[25];
+      const leftAnkle = landmarks[27];
+      const leftShoulder = landmarks[11];
+
+      const kneeAngle = calculateAngle(leftHip, leftKnee, leftAnkle);
+      const hipAngle = calculateAngle(leftShoulder, leftHip, leftKnee);
+      const backTilt = calculateBackTiltAngle(leftShoulder, leftHip);
+      latestAngles = { knee: kneeAngle, hip: hipAngle, back: backTilt };
+
+      const { errors, kneeOverToe } = detectErrors(landmarks, kneeAngle, hipAngle, backTilt);
+      updateSquatState(kneeAngle, hipAngle, backTilt, errors, kneeOverToe);
+      drawAngleLabel(leftKnee, `K:${Math.round(kneeAngle)}`);
+      drawAngleLabel(leftHip, `H:${Math.round(hipAngle)}`);
+      drawOverlay(kneeAngle, hipAngle, backTilt, errors);
+      updateCharts(kneeAngle, hipAngle, backTilt);
+      updateMetrics();
+      setFeedback(errors.length ? errors : ["动作稳定，继续保持"], !errors.length);
+    }
+
+    function updateSquatState(kneeAngle, hipAngle, backTilt, errors, kneeOverToe) {
+      let newStage = stage;
+      const now = performance.now();
+
+      if (kneeAngle > 160) {
+        newStage = "up";
+        if (stage === "down" && currentSquatData.upStartTime === null) {
+          currentSquatData.upStartTime = now;
+        }
+      } else if (kneeAngle < 100) {
+        newStage = "down";
+        if (stage === "up" && currentSquatData.downStartTime === null) {
+          currentSquatData.downStartTime = now;
+        }
+      }
+
+      if (newStage === "down") {
+        if (kneeAngle < currentSquatData.minKneeAngle) {
+          currentSquatData.minKneeAngle = kneeAngle;
+          currentSquatData.minHipAngle = hipAngle;
+          currentSquatData.maxBackTilt = backTilt;
+          currentSquatData.lowestPointData = {
+            kneeAngle,
+            hipAngle,
+            backTilt,
+            errors: [...errors],
+            kneeOverToe
+          };
+        }
+        currentSquatData.errors.push(...errors);
+        if (kneeOverToe) currentSquatData.kneeOverToeCount += 1;
+      }
+
+      if (newStage === "up" && stage === "down") {
+        finishSquat(now);
+      }
+
+      stage = newStage;
+    }
+
+    function finishSquat(now) {
+      if (currentSquatData.upStartTime) {
+        currentSquatData.upDuration = (now - currentSquatData.upStartTime) / 1000;
+      }
+      if (currentSquatData.downStartTime && currentSquatData.upStartTime) {
+        currentSquatData.downDuration = (currentSquatData.upStartTime - currentSquatData.downStartTime) / 1000;
+      }
+
+      if (currentSquatData.lowestPointData) {
+        const lowest = currentSquatData.lowestPointData;
+        const uniqueErrors = [...new Set(currentSquatData.errors)];
+        const result = calculateScore(
+          lowest.kneeAngle,
+          lowest.hipAngle,
+          lowest.backTilt,
+          currentSquatData.downDuration,
+          currentSquatData.upDuration,
+          currentSquatData.kneeOverToeCount
+        );
+
+        counter += 1;
+        currentDisplayScore = result.score;
+        squatRecords.push({
+          count: counter,
+          score: round1(result.score),
+          lowest_knee_angle: round1(lowest.kneeAngle),
+          lowest_hip_angle: round1(lowest.hipAngle),
+          lowest_back_tilt: round1(lowest.backTilt),
+          knee_score: round1(result.details.knee),
+          hip_score: round1(result.details.hip),
+          back_score: round1(result.details.back),
+          stability_score: round1(result.details.stability),
+          rhythm_score: round1(result.details.rhythm),
+          down_duration: round2(currentSquatData.downDuration),
+          up_duration: round2(currentSquatData.upDuration),
+          errors: uniqueErrors.join(", "),
+          timestamp: new Date().toLocaleTimeString("zh-CN", { hour12: false })
+        });
+
+        updateRecordTable();
+        updateScoreChart();
+        exportBtn.disabled = false;
+      }
+
+      currentSquatData = createSquatData();
+    }
+
+    function drawAngleLabel(point, text) {
+      const x = point.x * canvas.width;
+      const y = point.y * canvas.height;
+      ctx.save();
+      ctx.fillStyle = "#1d4ed8";
+      ctx.font = "700 16px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.fillText(text, x + 12, y - 12);
+      ctx.restore();
+    }
+
+    function resizeCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(1, Math.round(rect.width));
+      const height = Math.max(1, Math.round(rect.height));
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+    }
+
+    function updateCharts(kneeAngle, hipAngle, backTilt) {
+      const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
+      angleChart.data.labels.push(elapsed);
+      angleChart.data.datasets[0].data.push(round1(kneeAngle));
+      angleChart.data.datasets[1].data.push(round1(hipAngle));
+      angleChart.data.datasets[2].data.push(round1(backTilt));
+
+      if (angleChart.data.labels.length > 120) {
+        angleChart.data.labels.shift();
+        angleChart.data.datasets.forEach((dataset) => dataset.data.shift());
+      }
+      angleChart.update("none");
+    }
+
+    function updateScoreChart() {
+      scoreChart.data.labels = squatRecords.map((record) => String(record.count));
+      const scores = squatRecords.map((record) => record.score);
+      scoreChart.data.datasets[0].data = scores;
+      scoreChart.data.datasets[0].backgroundColor = scores.map((score) => {
+        if (score >= 90) return "#22c55e";
+        if (score >= 80) return "#eab308";
+        if (score >= 70) return "#f97316";
+        return "#ef4444";
+      });
+      scoreChart.data.datasets[1].data = scores;
+      scoreChart.update("none");
+    }
+
+    function updateMetrics() {
+      countValue.textContent = String(counter);
+      stageValue.textContent = stage.toUpperCase();
+      lastScoreValue.textContent = currentDisplayScore ? String(round1(currentDisplayScore)) : "--";
+      avgScoreValue.textContent = averageScore() ? String(round1(averageScore())) : "--";
+      bestScoreValue.textContent = squatRecords.length ? String(Math.max(...squatRecords.map((record) => record.score))) : "--";
+      kneeValue.textContent = latestAngles.knee === null ? "--" : `${Math.round(latestAngles.knee)}°`;
+      hipValue.textContent = latestAngles.hip === null ? "--" : `${Math.round(latestAngles.hip)}°`;
+      backValue.textContent = latestAngles.back === null ? "--" : `${Math.round(latestAngles.back)}°`;
+    }
+
+    function averageScore() {
+      if (!squatRecords.length) return 0;
+      return squatRecords.reduce((sum, record) => sum + record.score, 0) / squatRecords.length;
+    }
+
+    function setFeedback(items, ok) {
+      feedbackList.innerHTML = "";
+      items.forEach((item) => {
+        const tag = document.createElement("span");
+        tag.className = `tag${ok ? " ok" : ""}`;
+        tag.textContent = item;
+        feedbackList.appendChild(tag);
+      });
+    }
+
+    function updateRecordTable() {
+      recordBody.innerHTML = "";
+      if (!squatRecords.length) {
+        recordBody.innerHTML = '<tr><td colspan="14">暂无记录</td></tr>';
+        return;
+      }
+
+      squatRecords.slice().reverse().forEach((record) => {
+        const tr = document.createElement("tr");
+        [
+          record.count,
+          record.score,
+          record.lowest_knee_angle,
+          record.lowest_hip_angle,
+          record.lowest_back_tilt,
+          record.knee_score,
+          record.hip_score,
+          record.back_score,
+          record.stability_score,
+          record.rhythm_score,
+          record.down_duration,
+          record.up_duration,
+          record.errors || "无",
+          record.timestamp
+        ].forEach((value) => {
+          const td = document.createElement("td");
+          td.textContent = value;
+          tr.appendChild(td);
+        });
+      recordBody.appendChild(tr);
+      });
+    }
+
+    async function ensurePose() {
+      if (!window.Pose || !window.Camera) {
+        statusLine.textContent = "依赖加载失败，请确认浏览器可以访问 MediaPipe CDN。";
+        return false;
+      }
+
+      if (pose) return true;
+
+      pose = new Pose({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
+      });
+      pose.setOptions({
+        modelComplexity: 1,
+        smoothLandmarks: true,
+        minDetectionConfidence: 0.7,
+        minTrackingConfidence: 0.7
+      });
+      pose.onResults(processPoseResults);
+      return true;
+    }
+
+    async function startCamera() {
+      if (!await ensurePose()) {
+        return;
+      }
+
+      try {
+        stopActiveSource({ preserveCanvas: false });
+        startBtn.disabled = true;
+        statusLine.textContent = "正在请求摄像头权限...";
+
+        camera = new Camera(video, {
+          onFrame: async () => {
+            if (pose && !paused) await pose.send({ image: video });
+          },
+          width: 1280,
+          height: 720
+        });
+
+        await camera.start();
+        started = true;
+        activeSource = "camera";
+        startTime = performance.now();
+        emptyState.style.display = "none";
+        pauseBtn.disabled = false;
+        stopBtn.disabled = false;
+        screenshotBtn.disabled = false;
+        statusLine.textContent = "识别已启动，请侧身入镜并保持全身可见。";
+      } catch (error) {
+        startBtn.disabled = false;
+        statusLine.textContent = `摄像头启动失败：${error.message}`;
+      }
+    }
+
+    function stopActiveSource(options = {}) {
+      const { preserveCanvas = false } = options;
+      if (videoFrameRequest) {
+        cancelAnimationFrame(videoFrameRequest);
+        videoFrameRequest = null;
+      }
+
+      if (camera) {
+        camera.stop();
+        camera = null;
+      }
+
+      if (video.srcObject) {
+        video.srcObject.getTracks().forEach((track) => track.stop());
+        video.srcObject = null;
+      }
+
+      video.onloadeddata = null;
+      video.onended = null;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+
+      if (uploadedVideoUrl) {
+        URL.revokeObjectURL(uploadedVideoUrl);
+        uploadedVideoUrl = null;
+      }
+
+      started = false;
+      paused = false;
+      activeSource = "none";
+      startBtn.disabled = false;
+      pauseBtn.disabled = true;
+      stopBtn.disabled = true;
+      screenshotBtn.disabled = true;
+      pauseBtn.textContent = "暂停";
+      emptyState.style.display = "grid";
+      if (!preserveCanvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+      statusLine.textContent = "识别已停止。";
+    }
+
+    async function handleVideoUpload(event) {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = "";
+      if (!file) return;
+
+      if (!await ensurePose()) {
+        return;
+      }
+
+      stopActiveSource({ preserveCanvas: false });
+      resetData();
+
+      uploadedVideoUrl = URL.createObjectURL(file);
+      activeSource = "video";
+      started = true;
+      paused = false;
+      startTime = performance.now();
+      video.src = uploadedVideoUrl;
+      video.muted = true;
+      video.playsInline = true;
+      emptyState.style.display = "none";
+      startBtn.disabled = false;
+      pauseBtn.disabled = false;
+      stopBtn.disabled = false;
+      screenshotBtn.disabled = false;
+      pauseBtn.textContent = "暂停";
+      statusLine.textContent = `正在加载视频：${file.name}`;
+
+      video.onloadeddata = async () => {
+        try {
+          await video.play();
+          statusLine.textContent = `正在播放并分析视频：${file.name}`;
+          loopVideoFrames();
+        } catch (error) {
+          statusLine.textContent = `视频播放失败：${error.message}`;
+        }
+      };
+
+      video.onended = () => {
+        if (videoFrameRequest) {
+          cancelAnimationFrame(videoFrameRequest);
+          videoFrameRequest = null;
+        }
+        started = false;
+        paused = false;
+        pauseBtn.disabled = true;
+        pauseBtn.textContent = "暂停";
+        startBtn.disabled = false;
+        stopBtn.disabled = false;
+        screenshotBtn.disabled = false;
+        statusLine.textContent = squatRecords.length
+          ? "视频分析完成，结果已保留，可导出 CSV。"
+          : "视频播放完毕，未检测到有效深蹲。";
+      };
+    }
+
+    async function loopVideoFrames() {
+      if (activeSource !== "video" || !pose || video.paused || video.ended || paused) return;
+      await pose.send({ image: video });
+      videoFrameRequest = requestAnimationFrame(loopVideoFrames);
+    }
+
+    function resetData() {
+      counter = 0;
+      stage = "up";
+      currentDisplayScore = 0;
+      currentSquatData = createSquatData();
+      squatRecords = [];
+      latestAngles = { knee: null, hip: null, back: null };
+      angleChart.data.labels = [];
+      angleChart.data.datasets.forEach((dataset) => dataset.data = []);
+      scoreChart.data.labels = [];
+      scoreChart.data.datasets.forEach((dataset) => dataset.data = []);
+      angleChart.update("none");
+      scoreChart.update("none");
+      updateMetrics();
+      updateRecordTable();
+      setFeedback(["数据已重置"], true);
+      exportBtn.disabled = true;
+      startTime = performance.now();
+      statusLine.textContent = started ? "数据已重置，识别继续运行。" : "数据已重置。";
+    }
+
+    function exportCsv() {
+      if (!squatRecords.length) return;
+      const headers = [
+        "count",
+        "score",
+        "lowest_knee_angle",
+        "lowest_hip_angle",
+        "lowest_back_tilt",
+        "knee_score",
+        "hip_score",
+        "back_score",
+        "stability_score",
+        "rhythm_score",
+        "down_duration",
+        "up_duration",
+        "errors",
+        "timestamp"
+      ];
+      const rows = squatRecords.map((record) => headers.map((header) => csvCell(record[header])).join(","));
+      const csv = "\ufeff" + [headers.join(","), ...rows].join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      downloadBlob(blob, `squat_data_${timestampName()}.csv`);
+    }
+
+    function csvCell(value) {
+      const text = String(value ?? "");
+      return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    }
+
+    function saveScreenshot() {
+      canvas.toBlob((blob) => {
+        if (!blob) return;
+        downloadBlob(blob, `squat_screenshot_${timestampName()}.png`);
+      }, "image/png");
+    }
+
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function timestampName() {
+      const now = new Date();
+      const pad = (value) => String(value).padStart(2, "0");
+      return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    }
+
+    startBtn.addEventListener("click", startCamera);
+    stopBtn.addEventListener("click", () => stopActiveSource({ preserveCanvas: false }));
+    resetBtn.addEventListener("click", resetData);
+    exportBtn.addEventListener("click", exportCsv);
+    screenshotBtn.addEventListener("click", saveScreenshot);
+    videoUpload.addEventListener("change", handleVideoUpload);
+    pauseBtn.addEventListener("click", () => {
+      paused = !paused;
+      pauseBtn.textContent = paused ? "继续" : "暂停";
+      if (activeSource === "video") {
+        if (paused) {
+          video.pause();
+          if (videoFrameRequest) {
+            cancelAnimationFrame(videoFrameRequest);
+            videoFrameRequest = null;
+          }
+        } else {
+          video.play()
+            .then(loopVideoFrames)
+            .catch((error) => {
+              paused = true;
+              pauseBtn.textContent = "继续";
+              statusLine.textContent = `视频继续播放失败：${error.message}`;
+            });
+        }
+      }
+      statusLine.textContent = paused ? "识别已暂停。" : "识别继续运行。";
+    });
+
+    window.addEventListener("resize", resizeCanvas);
+    updateMetrics();
+  </script>
+</body>
+</html>
